@@ -1,0 +1,9 @@
+qdrant-client
+sentence-transformers
+google-genai
+tree-sitter
+tree-sitter-language-pack==0.13.0
+pathspec
+typer
+rich
+python-dotenv

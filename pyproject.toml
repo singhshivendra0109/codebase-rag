@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codebase-rag"
+version = "0.1.0"
+description = "Codebase Q&A RAG CLI using local embeddings, Qdrant, Tree-sitter, and Gemini"
+requires-python = ">=3.10"
+dependencies = [
+    "qdrant-client",
+    "sentence-transformers",
+    "google-genai",
+    "tree-sitter",
+    "tree-sitter-language-pack==0.13.0",
+    "pathspec",
+    "typer",
+    "rich",
+    "python-dotenv",
+]
+
+[project.scripts]
+rag = "cli:app"
+
+[tool.setuptools]
+py-modules = ["config", "ingest", "store", "query", "cli", "eval"]
