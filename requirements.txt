@@ -7,3 +7,4 @@ pathspec
 typer
 rich
 python-dotenv
+pytest

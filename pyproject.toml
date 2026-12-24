@@ -23,4 +23,4 @@ dependencies = [
 rag = "cli:app"
 
 [tool.setuptools]
-py-modules = ["config", "ingest", "store", "query", "cli", "eval"]
+py-modules = ["config", "ingest", "store", "indexer", "query", "cli", "eval"]

@@ -1,0 +1,10 @@
+[
+  {
+    "question": "REPLACE_ME: How does user authentication verify tokens?",
+    "expected_files": ["path/to/auth_file.py"]
+  },
+  {
+    "question": "REPLACE_ME: Where is the database client initialized?",
+    "expected_files": ["path/to/db_file.py"]
+  }
+]

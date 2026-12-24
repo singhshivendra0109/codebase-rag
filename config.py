@@ -8,7 +8,7 @@ load_dotenv()
 
 # --- Gemini LLM ---
 GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL: str = "gemini-3.8-flash"
+GEMINI_MODEL: str = "gemini-3.5-flash-lite"
 
 # --- Local Embeddings ---
 EMBEDDING_MODEL: str = "BAAI/bge-small-en-v1.5"
