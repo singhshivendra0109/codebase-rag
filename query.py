@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+import time
 from typing import Any
 
 import config
@@ -28,18 +29,36 @@ EmbedQueryFn = Callable[[str], list[float]]
 SearchFn = Callable[..., list[dict[str, Any]]]
 GenerateFn = Callable[[str, str, str], str]
 
-# Lazily loaded embedding model.
+# Lazily loaded embedding model and Gemini client.
 _embedder: Any = None
+_gemini_client: Any = None
 
 
 def _get_embedder() -> Any:
-    """Load and cache the local BAAI/bge-small-en-v1.5 embedding model."""
+    """Load and cache the local BAAI/bge-small-en-v1.5 embedding model.
+
+    Tries local cache first to skip Hugging Face Hub network checks.
+    """
     global _embedder
     if _embedder is None:
         from sentence_transformers import SentenceTransformer
 
-        _embedder = SentenceTransformer(config.EMBEDDING_MODEL)
+        try:
+            _embedder = SentenceTransformer(config.EMBEDDING_MODEL, local_files_only=True)
+        except Exception:
+            _embedder = SentenceTransformer(config.EMBEDDING_MODEL)
     return _embedder
+
+
+def _get_gemini_client() -> Any:
+    """Create and cache the google-genai client so chat reuses connections."""
+    global _gemini_client
+    if _gemini_client is None:
+        from google import genai
+
+        api_key = config.require_gemini_api_key()
+        _gemini_client = genai.Client(api_key=api_key)
+    return _gemini_client
 
 
 def embed_question(question: str) -> list[float]:
@@ -59,13 +78,21 @@ def build_context(chunks: list[dict[str, Any]]) -> str:
     return "\n\n---\n\n".join(sections)
 
 
+def _build_prompt(clean_question: str, chunks: list[dict[str, Any]]) -> str:
+    context = build_context(chunks)
+    return (
+        f"Question: {clean_question}\n\n"
+        f"Retrieved code chunks:\n\n{context}\n\n"
+        "Answer the question strictly from these chunks and cite every claim as "
+        "file_path:start_line-end_line."
+    )
+
+
 def _call_gemini(prompt: str, system_instruction: str, model: str) -> str:
     """Call Gemini via google-genai SDK using GEMINI_API_KEY from config."""
-    from google import genai
     from google.genai import types
 
-    api_key = config.require_gemini_api_key()
-    client = genai.Client(api_key=api_key)
+    client = _get_gemini_client()
     response = client.models.generate_content(
         model=model,
         contents=prompt,
@@ -74,6 +101,24 @@ def _call_gemini(prompt: str, system_instruction: str, model: str) -> str:
         ),
     )
     return (response.text or "").strip()
+
+
+def _call_gemini_stream(prompt: str, system_instruction: str, model: str) -> Iterator[str]:
+    """Stream Gemini response chunks via google-genai SDK."""
+    from google.genai import types
+
+    client = _get_gemini_client()
+    stream = client.models.generate_content_stream(
+        model=model,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=system_instruction,
+        ),
+    )
+    for chunk in stream:
+        text = getattr(chunk, "text", None)
+        if text:
+            yield text
 
 
 def format_gemini_error(exc: Exception) -> str:
@@ -133,34 +178,103 @@ def answer_question(
         filters["language"] = lang.lower()
 
     # Embed using the BGE query prefix.
+    t0 = time.perf_counter()
     if embed_fn is not None:
         query_vec = embed_fn(f"{QUERY_PREFIX}{clean_question}")
     else:
         query_vec = embed_question(clean_question)
+    embed_s = time.perf_counter() - t0
 
+    t1 = time.perf_counter()
     search = search_fn or store.search_code
     chunks = search(query_vec, top_k=top_k, filters=filters or None)
+    search_s = time.perf_counter() - t1
 
     if not chunks:
         return {
             "answer": NO_RESULTS_MESSAGE,
             "sources": [],
             "used_llm": False,
+            "timings": {
+                "embed_s": round(embed_s, 3),
+                "search_s": round(search_s, 3),
+                "llm_s": 0.0,
+                "total_s": round(embed_s + search_s, 3),
+            },
         }
 
-    context = build_context(chunks)
-    prompt = (
-        f"Question: {clean_question}\n\n"
-        f"Retrieved code chunks:\n\n{context}\n\n"
-        "Answer the question strictly from these chunks and cite every claim as "
-        "file_path:start_line-end_line."
-    )
+    prompt = _build_prompt(clean_question, chunks)
 
+    t2 = time.perf_counter()
     generator = generate_fn or _call_gemini
     answer = generator(prompt, SYSTEM_INSTRUCTION, config.GEMINI_MODEL)
+    llm_s = time.perf_counter() - t2
 
     return {
         "answer": answer,
         "sources": chunks,
         "used_llm": True,
+        "timings": {
+            "embed_s": round(embed_s, 3),
+            "search_s": round(search_s, 3),
+            "llm_s": round(llm_s, 3),
+            "total_s": round(embed_s + search_s + llm_s, 3),
+        },
     }
+
+
+def stream_answer(
+    question: str,
+    repo: str | None = None,
+    lang: str | None = None,
+    top_k: int = DEFAULT_TOP_K,
+    *,
+    embed_fn: EmbedQueryFn | None = None,
+    search_fn: SearchFn | None = None,
+    stream_fn: Callable[[str, str, str], Iterator[str]] | None = None,
+) -> tuple[list[dict[str, Any]], Iterator[str], dict[str, float]]:
+    """Retrieve chunks and return (sources, token_iterator, timings)."""
+    clean_question = question.strip()
+    if not clean_question:
+        raise ValueError("Question cannot be empty.")
+
+    filters: dict[str, str] = {}
+    if repo:
+        filters["repo_name"] = repo
+    if lang:
+        filters["language"] = lang.lower()
+
+    t0 = time.perf_counter()
+    if embed_fn is not None:
+        query_vec = embed_fn(f"{QUERY_PREFIX}{clean_question}")
+    else:
+        query_vec = embed_question(clean_question)
+    embed_s = time.perf_counter() - t0
+
+    t1 = time.perf_counter()
+    search = search_fn or store.search_code
+    chunks = search(query_vec, top_k=top_k, filters=filters or None)
+    search_s = time.perf_counter() - t1
+
+    timings: dict[str, float] = {
+        "embed_s": round(embed_s, 3),
+        "search_s": round(search_s, 3),
+        "llm_s": 0.0,
+        "total_s": round(embed_s + search_s, 3),
+    }
+
+    if not chunks:
+        return [], iter(()), timings
+
+    prompt = _build_prompt(clean_question, chunks)
+    streamer = stream_fn or _call_gemini_stream
+
+    def _timed_iter() -> Iterator[str]:
+        t2 = time.perf_counter()
+        try:
+            yield from streamer(prompt, SYSTEM_INSTRUCTION, config.GEMINI_MODEL)
+        finally:
+            timings["llm_s"] = round(time.perf_counter() - t2, 3)
+            timings["total_s"] = round(embed_s + search_s + timings["llm_s"], 3)
+
+    return chunks, _timed_iter(), timings

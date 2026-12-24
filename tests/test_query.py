@@ -102,3 +102,28 @@ def test_format_gemini_error_never_leaks_key(monkeypatch):
     message = query.format_gemini_error(RuntimeError("Bad request with SUPER_SECRET_KEY_123"))
     assert "SUPER_SECRET_KEY_123" not in message
     assert "[REDACTED]" in message
+
+
+def test_stream_answer_returns_sources_chunks_and_timings():
+    sources, stream, timings = query.stream_answer(
+        "How are tokens verified?",
+        repo="demo",
+        lang="python",
+        embed_fn=lambda _: [0.0] * config.VECTOR_SIZE,
+        search_fn=lambda *args, **kwargs: _sample_chunks(),
+        stream_fn=lambda prompt, sys_inst, model: iter(["Tokens ", "verified."]),
+    )
+    assert "".join(stream) == "Tokens verified."
+    assert sources[0]["file_path"] == "auth/jwt.py"
+    assert set(timings.keys()) == {"embed_s", "search_s", "llm_s", "total_s"}
+    assert timings["total_s"] >= 0.0
+
+
+def test_answer_question_includes_timings():
+    result = query.answer_question(
+        "How are tokens verified?",
+        embed_fn=lambda _: [0.0] * config.VECTOR_SIZE,
+        search_fn=lambda *args, **kwargs: _sample_chunks(),
+        generate_fn=lambda *args: "ok",
+    )
+    assert set(result["timings"].keys()) == {"embed_s", "search_s", "llm_s", "total_s"}

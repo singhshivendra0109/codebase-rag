@@ -14,6 +14,7 @@ from rich.table import Table
 
 import indexer
 import query
+import store
 
 ALLOWED_LANGS = ("python", "javascript", "typescript")
 
@@ -132,6 +133,11 @@ def ask_cmd(
     console.print(Panel(Markdown(result["answer"]), title="Answer", border_style="green"))
 
     sources = result["sources"]
+    _print_sources_table(sources)
+    _print_timings(result.get("timings"))
+
+
+def _print_sources_table(sources: list[dict]) -> None:
     table = Table(title="Retrieved Sources")
     table.add_column("Location", style="cyan")
     table.add_column("Symbol", style="magenta")
@@ -142,6 +148,94 @@ def ask_cmd(
         score = f"{src.get('score', 0.0):.3f}"
         table.add_row(location, src.get("symbol_name", ""), src.get("language", ""), score)
     console.print(table)
+
+
+def _print_timings(timings: dict[str, float] | None) -> None:
+    if not timings:
+        return
+    console.print(
+        f"[dim]embed: {timings['embed_s']:.2f}s | "
+        f"search: {timings['search_s']:.2f}s | "
+        f"gemini: {timings['llm_s']:.2f}s | "
+        f"total: {timings['total_s']:.2f}s[/dim]"
+    )
+
+
+def _validate_lang(lang: Optional[str]) -> str | None:
+    if lang is None:
+        return None
+    normalized_lang = lang.strip().lower()
+    if normalized_lang not in ALLOWED_LANGS:
+        allowed = ", ".join(ALLOWED_LANGS)
+        console.print(f"[bold red]Error:[/bold red] Invalid --lang '{lang}'. Choose one of: {allowed}.")
+        raise typer.Exit(code=1)
+    return normalized_lang
+
+
+@app.command("chat")
+def chat_cmd(
+    repo: Optional[str] = typer.Option(
+        None,
+        "--repo",
+        help="Restrict search to a specific repository name.",
+    ),
+    lang: Optional[str] = typer.Option(
+        None,
+        "--lang",
+        help="Filter by language: python, javascript, or typescript.",
+    ),
+) -> None:
+    """Interactive Q&A session that keeps the embedding model warm in memory."""
+    normalized_lang = _validate_lang(lang)
+
+    with console.status("Loading embedding model and vector store (one-time)..."):
+        try:
+            query._get_embedder()
+            store.get_client()
+        except Exception as exc:
+            console.print(f"[bold red]Error:[/bold red] {query.format_gemini_error(exc)}")
+            raise typer.Exit(code=1) from None
+
+    scope = f"repo=[cyan]{repo}[/cyan]" if repo else "all repos"
+    if normalized_lang:
+        scope += f", lang=[cyan]{normalized_lang}[/cyan]"
+    console.print(
+        f"[bold green]Ready![/bold green] Asking against {scope}. "
+        "Type [bold]exit[/bold] or press Ctrl+C to quit.\n"
+    )
+
+    while True:
+        try:
+            question = console.input("[bold cyan]You > [/bold cyan]").strip()
+        except (EOFError, KeyboardInterrupt):
+            console.print("\n[dim]Bye![/dim]")
+            break
+
+        if not question:
+            continue
+        if question.lower() in {"exit", "quit", "q"}:
+            console.print("[dim]Bye![/dim]")
+            break
+
+        try:
+            sources, stream, timings = query.stream_answer(
+                question=question,
+                repo=repo,
+                lang=normalized_lang,
+            )
+            if not sources:
+                console.print(f"[yellow]{query.NO_RESULTS_MESSAGE}[/yellow]\n")
+                continue
+
+            console.print("[bold green]Answer >[/bold green] ", end="")
+            for chunk in stream:
+                console.print(chunk, end="", markup=False, soft_wrap=True)
+            console.print("\n")
+            _print_sources_table(sources)
+            _print_timings(timings)
+            console.print()
+        except Exception as exc:
+            console.print(f"\n[bold red]Error:[/bold red] {query.format_gemini_error(exc)}\n")
 
 
 if __name__ == "__main__":
