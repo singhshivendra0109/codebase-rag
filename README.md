@@ -9,7 +9,7 @@
 [![Embeddings](https://img.shields.io/badge/Embeddings-bge--small--en--v1.5-FFD21E?logo=huggingface&logoColor=black)](https://huggingface.co/BAAI/bge-small-en-v1.5)
 [![Gemini](https://img.shields.io/badge/LLM-Gemini%203.8%20Flash-4285F4?logo=googlegemini&logoColor=white)](https://ai.google.dev/)
 [![CLI](https://img.shields.io/badge/CLI-Typer%20%2B%20Rich-009688)](https://typer.tiangolo.com/)
-[![Tests](https://img.shields.io/badge/Tests-23%20passed-2EA44F)](#testing)
+[![Tests](https://img.shields.io/badge/Tests-25%20passed-2EA44F)](#testing)
 
 [Features](#-features) •
 [Architecture](#-architecture) •
@@ -85,7 +85,7 @@ flowchart TB
         STORE["store.py<br/>Qdrant wrapper (uuid5 IDs)<br/>dense + reserved sparse slots"]
         QDRANT[("Qdrant Vector DB<br/>./qdrant_data (local)<br/>or QDRANT_URL (cloud)")]
         QUERY["query.py<br/>BGE query prefix -> top-k search<br/>prompt builder + error formatter"]
-        CLI["cli.py<br/>Typer + Rich<br/>rag index / rag ask"]
+        CLI["cli.py<br/>Typer + Rich<br/>rag index / rag ask / rag chat"]
         EVAL["eval.py<br/>Hit Rate@5 + citation check<br/>eval_results.json"]
     end
 
@@ -121,7 +121,7 @@ flowchart TB
 | **File Filtering** | `pathspec` | Root + nested `.gitignore` enforcement. |
 | **CLI & UI** | `typer` + `rich` | Subcommands, progress bars, tables, and Markdown panels. |
 | **Config** | `python-dotenv` | Loads `GEMINI_API_KEY` and optional Qdrant settings from `.env`. |
-| **Testing** | `pytest` | 23 isolated unit tests (zero API calls, temporary folders). |
+| **Testing** | `pytest` | 25 isolated unit tests (zero API calls, temporary folders). |
 
 ---
 
@@ -242,18 +242,29 @@ QDRANT_PATH=./qdrant_data
 QDRANT_COLLECTION=codebase_chunks
 ```
 
-### 4. Index a repo & ask your first question
+### 4. Use It (Index → Chat → Ask)
+
+Follow these 3 simple steps for **any** project:
 
 ```powershell
-# Index your repository (first run downloads BAAI/bge-small-en-v1.5 once)
-rag index .
+# Step 1: Load (index) the project once
+rag index "C:\path\to\your-project" --name my-project
 
-# Re-run to see incremental skipping in action
-rag index .
+# Step 2: Start interactive chat (keeps the embedding model warm in memory!)
+rag chat --repo my-project
 
-# Ask a grounded question
-rag ask "How does incremental indexing skip unchanged files?" --repo codebase-rag --lang python
+# Step 3: Just type your questions at the prompt
+# You > How does authentication work?
+# You > Where is the database connected?
+# You > exit
 ```
+
+> **Tip:** To search across **all** indexed projects at once, run `rag chat` without `--repo`.  
+> **For a single one-off question:**
+> ```powershell
+> rag ask "How does incremental indexing skip unchanged files?" --repo my-project --lang python
+> ```
+> **After editing code in your project:** just re-run Step 1 (`rag index ...`) — unchanged files are skipped automatically.
 
 ---
 
@@ -272,8 +283,22 @@ rag index <repo_path> [--name NAME] [--force]
 | `--name NAME` | folder name | Repository name stored in Qdrant payload metadata. |
 | `--force` | `false` | Re-index all files even if their SHA-256 hashes match. |
 
+### `rag chat` *(Recommended for multiple questions)*
+Loads the embedding model, Qdrant client, and Gemini client **once**, then streams answers live with zero model reload time between questions.
+
+```powershell
+rag chat [--repo NAME] [--lang python|javascript|typescript]
+```
+
+| Flag | Default | Description |
+| :--- | :--- | :--- |
+| `--repo NAME` | all repos | Restrict search to one indexed repository. |
+| `--lang LANG` | all languages | Filter by `python`, `javascript`, or `typescript`. |
+
+Type `exit`, `quit`, `q`, or press `Ctrl+C` to leave the chat. Each answer shows the retrieved sources table and a compact timing line (`embed | search | gemini | total`).
+
 ### `rag ask`
-Retrieves the top-5 matching chunks and answers using Gemini.
+Retrieves the top-5 matching chunks and answers a single question using Gemini (also prints `embed | search | gemini | total` timings).
 
 ```powershell
 rag ask "<question>" [--repo NAME] [--lang python|javascript|typescript]
@@ -325,8 +350,8 @@ codebase-rag/
 ├── ingest.py              # File walker (.gitignore), SHA-256 hasher, Tree-sitter chunker
 ├── store.py               # Qdrant client wrapper (local/cloud, uuid5 IDs, search/delete)
 ├── indexer.py             # Incremental indexing pipeline (chunk -> embed -> swap -> prune)
-├── query.py               # BGE query prefix, retrieval, Gemini prompt & error formatter
-├── cli.py                 # Typer + Rich CLI (`rag index`, `rag ask`)
+├── query.py               # BGE local-cache loader, query prefix, streaming, Gemini & timings
+├── cli.py                 # Typer + Rich CLI (`rag index`, `rag chat`, `rag ask`)
 ├── eval.py                # Hit Rate@5 & citation verification harness
 ├── eval_questions.json    # Question benchmark template (replace with 15 real questions)
 ├── pyproject.toml         # Package metadata & `rag` console script entry point
@@ -441,7 +466,7 @@ pytest -v
 | `tests/test_store.py` | No duplicates on re-upsert, `repo_name`/`language` filters, file hashes, single-file delete |
 | `tests/test_ingest.py` | Ignore rules + nested `.gitignore`, Python decorators/classes/imports, JS/TS exports/arrows, 512-token split, fallback chunking |
 | `tests/test_indexer.py` | First run, unchanged skip, changed re-index, deleted cleanup, failed file preserves old chunks |
-| `tests/test_query.py` | BGE prefix, filter forwarding, empty-search skip, friendly error messages, API key redaction |
+| `tests/test_query.py` | BGE prefix, filter forwarding, empty-search skip, streaming & timings, friendly errors, API key redaction |
 | `tests/test_eval.py` | Path normalization, Hit Rate@5, citation line-range checks, retry backoff on `429` |
 
 ---
@@ -449,7 +474,7 @@ pytest -v
 ## 🔒 Privacy & Security
 
 - **Local by default:** Embeddings and Qdrant vector storage run entirely on your machine.
-- **External API disclosure:** When you run `rag ask` or `eval.py --with-llm`, **your question and the top-5 retrieved code chunks are sent to the Gemini API**. Do not query repositories containing secrets or code you are not allowed to share externally.
+- **External API disclosure:** When you run `rag chat`, `rag ask`, or `eval.py --with-llm`, **your question and the top-5 retrieved code chunks are sent to the Gemini API**. Do not query repositories containing secrets or code you are not allowed to share externally.
 - **Secret hygiene:** `.env` and `qdrant_data/` are listed in `.gitignore`, all `.env*` files are skipped during indexing, and `GEMINI_API_KEY` is redacted from error messages.
 
 ---
@@ -457,7 +482,7 @@ pytest -v
 ## 🚧 Limitations & Roadmap
 
 - [ ] **Hybrid search** (dense + sparse BM25/SPLADE — `"sparse"` slot is already reserved in Qdrant).
-- [ ] **`rag status` command** to list indexed repositories and file counts.
+- [ ] **No `rag status` command yet** to list indexed repositories and file counts.
 - [ ] **`--lang tsx` filter** in `cli.py` (`.tsx` files are already indexed under language `"tsx"`).
 - [ ] **Automatic `503` retry** inside `query.py` (currently implemented in `eval.py`).
 - [ ] **Benchmark results** — run `eval.py` on a real 15-question set and record results here.
